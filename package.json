@@ -1,0 +1,11 @@
+{
+  "name": "nova-group-portal",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Nova Group appointment submission and approval portal",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@supabase/supabase-js": "2.119.2"
+  }
+}
