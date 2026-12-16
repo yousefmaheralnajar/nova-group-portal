@@ -1,11 +1,11 @@
 // Admin-only account management: list, create and update agent/admin logins.
-import { serviceClient, send, readBody, requireAdmin, EMAIL_RE } from './_lib.js';
+import { settings, serviceClient, send, readBody, requireAdmin, explain, EMAIL_RE } from './_lib.js';
 
 const FOREVER = '876000h';
 
 export default async function handler(req, res) {
   const sb = serviceClient();
-  if (!sb) return send(res, 500, { error: 'Server not configured' });
+  if (!sb) return send(res, 500, { error: settings().serverProblems.join(' ') });
   const me = await requireAdmin(req, res, sb);
   if (!me) return;
 
@@ -67,6 +67,6 @@ export default async function handler(req, res) {
     return send(res, 405, { error: 'Method not allowed' });
   } catch (e) {
     console.error(e);
-    return send(res, 500, { error: 'Something went wrong. Try again.' });
+    return send(res, 500, { error: explain(e) || 'Something went wrong. Try again.' });
   }
 }

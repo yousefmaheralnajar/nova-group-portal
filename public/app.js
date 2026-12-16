@@ -72,7 +72,15 @@ $('#loginF').addEventListener('submit', async e => {
   const b = $('#loginBtn'); b.disabled = true; b.textContent = 'Signing in…';
   const { error } = await sb.auth.signInWithPassword({ email, password });
   b.disabled = false; b.textContent = 'Sign in';
-  if (error) msg.textContent = /banned/i.test(error.message) ? 'This account has been deactivated. Contact your admin.' : /confirm/i.test(error.message) ? 'This account isn’t confirmed yet. Contact your admin.' : 'Email or password is incorrect.';
+  if (error) {
+    const m = String(error.message || '');
+    msg.textContent = /banned/i.test(m) ? 'This account has been deactivated. Contact your admin.'
+      : /not confirmed|confirm/i.test(m) ? 'This account isn’t confirmed yet. Contact your admin.'
+      : /Invalid API key|No API key/i.test(m) ? 'The portal’s SUPABASE_ANON_KEY in Vercel is wrong. Copy the anon / publishable key again and redeploy.'
+      : /fetch|network|Failed to/i.test(m) ? 'Can’t reach the database right now. Check your connection, or that the Supabase project isn’t paused.'
+      : /Invalid login credentials/i.test(m) ? 'Email or password is incorrect.'
+      : 'Couldn’t sign in: ' + m;
+  }
   else $('#lpass').value = '';
 });
 $('#forgotBtn').addEventListener('click', () => { $('#femail').value = $('#lemail').value; location.hash = 'forgot'; route(); });
@@ -121,7 +129,10 @@ async function onSession() {
   if (run !== sessionRun) return;
   if (error || !prof || !prof.active) {
     await sb.auth.signOut();
-    $('#loginMsg').textContent = prof && !prof.active ? 'This account has been deactivated. Contact your admin.' : 'Your account isn’t set up. Contact your admin.';
+    const em = String(error?.message || '');
+    $('#loginMsg').textContent = prof && !prof.active ? 'This account has been deactivated. Contact your admin.'
+      : /does not exist|Could not find the table/i.test(em) ? 'The database tables are missing. Run supabase/schema.sql in the Supabase SQL Editor.'
+      : 'Your account isn’t set up. Contact your admin.';
     return;
   }
   me = prof; admin = prof.role === 'admin';
@@ -427,25 +438,86 @@ $('#uf').addEventListener('submit', async e => {
   finally { b.disabled = false; }
 });
 
-/* ---------------- boot ---------------- */
+/* ---------------- boot ----------------
+ * Every path out of boot() removes the "booting" state and either shows a screen or
+ * explains, in a message box, exactly what to fix. The page is never left blank. */
+const unboot = () => document.body.classList.remove('booting');
+function showProblems(title, items = []) {
+  const n = $('#note'); n.hidden = false; n.textContent = '';
+  const b = document.createElement('b'); b.textContent = title; n.append(b);
+  if (items.length) {
+    const ul = document.createElement('ul');
+    items.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.append(li); });
+    n.append(ul);
+  }
+}
+function stopWith(title, items) {
+  for (const k in VIEWS) $('#v-' + k).hidden = true;
+  $('#title').textContent = 'Almost there'; $('#sub').textContent = 'The portal needs one more fix before anyone can sign in.';
+  unboot(); showProblems(title, items);
+}
+async function getJson(url) {
+  const r = await fetch(url, { cache: 'no-store' });
+  let j = null; try { j = await r.json(); } catch {}
+  return { ok: r.ok, status: r.status, j };
+}
+const REDEPLOY = 'After changing anything in Vercel, redeploy: Deployments → ⋯ next to the latest one → Redeploy.';
+
+async function checkSetupLink() {
+  let st = null;
+  try { st = (await getJson('/api/setup?token=' + encodeURIComponent(setupToken))).j; } catch {}
+  if (!st) { showProblems('The setup link couldn’t be checked.', ['Reload the page in a minute.']); return; }
+  if (st.problems?.length) { showProblems('Setup can’t run yet:', [...st.problems, REDEPLOY]); return; }
+  if (st.needed === false) { setupToken = ''; history.replaceState(null, '', '/'); showProblems('Setup is already done. Sign in with your admin account below.'); return; }
+  if (!st.tokenSet) { showProblems('SETUP_TOKEN isn’t set in Vercel.', ['Add it under Vercel → Settings → Environment Variables (name: SETUP_TOKEN).', REDEPLOY]); return; }
+  if (!st.tokenOk) { showProblems('This setup link doesn’t match SETUP_TOKEN in Vercel.', ['The text after ?setup= must be exactly the same as the SETUP_TOKEN value.', 'If you changed SETUP_TOKEN, redeploy before using the link.']); return; }
+  setupNeeded = true;
+}
+async function hintFirstAdmin() {
+  try {
+    const st = (await getJson('/api/setup')).j;
+    if (!st || session) return;
+    if (st.problems?.length) showProblems('The portal isn’t fully set up yet:', [...st.problems, REDEPLOY]);
+    else if (st.needed) showProblems('No admin account exists yet.', ['Open your setup link to create it: ' + location.origin + '/?setup=YOUR_SETUP_TOKEN (use the SETUP_TOKEN value from Vercel).']);
+  } catch {}
+}
+
 async function boot() {
-  const params = new URLSearchParams(location.search);
-  setupToken = params.get('setup') || '';
-  let cfg;
-  try { const r = await fetch('/api/config'); cfg = await r.json(); if (!r.ok) throw 0; }
-  catch { document.body.classList.remove('booting'); note('The portal isn’t configured yet. Please try again later.'); return; }
-  sb = window.supabase.createClient(cfg.url, cfg.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
-  if (setupToken) { try { setupNeeded = !!(await (await fetch('/api/setup')).json()).needed; } catch {} if (!setupNeeded) history.replaceState(null, '', '/'); }
+  setupToken = (new URLSearchParams(location.search).get('setup') || '').trim();
+
+  let cfg = null;
+  try { cfg = await getJson('/api/config'); } catch {}
+  if (!cfg || !cfg.ok || !cfg.j?.url || !cfg.j?.anonKey) {
+    if (cfg?.j?.problems?.length) return stopWith('The portal’s settings in Vercel need fixing:', [...cfg.j.problems, REDEPLOY]);
+    if (cfg && cfg.status === 404) return stopWith('The portal’s server functions aren’t running.', ['In Vercel → Settings → Build and Deployment, set Framework Preset to “Other” and leave Root Directory empty.', REDEPLOY]);
+    return stopWith('The portal’s server isn’t responding.', ['Open Vercel → Deployments and check the latest deployment finished without errors, then reload this page.']);
+  }
+  if (!window.supabase?.createClient) return stopWith('A required file didn’t load.', ['Reload the page. If this keeps happening, redeploy the latest version in Vercel.']);
+  try {
+    sb = window.supabase.createClient(cfg.j.url, cfg.j.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  } catch (e) {
+    return stopWith('The portal couldn’t start its database connection.', [String(e?.message || e), REDEPLOY]);
+  }
+
+  if (setupToken) await checkSetupLink();
+
   sb.auth.onAuthStateChange((event, s) => {
     if (event === 'PASSWORD_RECOVERY') recovery = true;
     const changed = (s?.user?.id || null) !== (session?.user?.id || null) || event === 'PASSWORD_RECOVERY';
     session = s;
     if (changed) setTimeout(onSession, 0);
   });
-  const { data } = await sb.auth.getSession();
-  session = data.session;
-  await onSession();
-  document.body.classList.remove('booting');
+  try {
+    const { data } = await sb.auth.getSession();
+    session = data.session;
+    await onSession();
+  } catch (e) {
+    console.error(e); session = null; route();
+  } finally { unboot(); }
+  if (!session && !setupToken) hintFirstAdmin();
 }
-boot();
+boot().catch(e => {
+  console.error(e);
+  stopWith('Something went wrong while loading the portal.', [String(e?.message || e), 'Reload the page.']);
+});
 })();
