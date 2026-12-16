@@ -1,6 +1,6 @@
 // Public sign-up for agents. The new login waits for an admin to approve it
 // (profiles.pending = true, active = false) and can't see or submit anything until then.
-import { serviceClient, settings, send, readBody, explain, EMAIL_RE } from './_lib.js';
+import { serviceClient, settings, send, readBody, reason, EMAIL_RE } from './_lib.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return send(res, 405, { error: 'Method not allowed' }); }
@@ -22,7 +22,7 @@ export default async function handler(req, res) {
     const { data, error } = await sb.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name, phone } });
     if (error) {
       if (/already|exists|registered/i.test(error.message)) return send(res, 409, { error: 'An account with this email already exists. Sign in instead, or ask an admin to reset your password.' });
-      return send(res, 400, { error: explain(error) || error.message });
+      return send(res, 400, { error: reason(error) });
     }
     const { error: pe } = await sb.from('profiles')
       .upsert({ id: data.user.id, email, full_name, phone, role: 'agent', active: false, pending: true });
@@ -34,6 +34,6 @@ export default async function handler(req, res) {
     return send(res, 201, { ok: true });
   } catch (e) {
     console.error(e);
-    return send(res, 500, { error: explain(e) || 'Something went wrong. Try again.' });
+    return send(res, 500, { error: reason(e) });
   }
 }

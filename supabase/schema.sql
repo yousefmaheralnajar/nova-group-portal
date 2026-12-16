@@ -156,10 +156,18 @@ drop policy if exists "appts delete" on public.appointments;
 create policy "appts delete" on public.appointments for delete to authenticated
   using (public.is_admin());
 
-grant usage on schema public to anon, authenticated;
+-- Permissions are granted explicitly, so this also works on projects created with
+-- "automatically expose new tables" turned off. service_role is only ever used by the
+-- portal's server (account setup, sign-ups, the Team page) and bypasses row security.
+grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on public.appointments to authenticated;
 grant select, update on public.profiles to authenticated;
+grant all on public.appointments, public.profiles to service_role;
+grant execute on function public.is_admin(), public.is_active() to authenticated, service_role;
 revoke all on public.appointments, public.profiles from anon;
+
+-- make the API see changes straight away
+notify pgrst, 'reload schema';
 
 -- live updates for the admin queue
 do $$ begin

@@ -63,11 +63,23 @@ export function serviceClient() {
 }
 
 /** Turn a Supabase error into a sentence that says what to fix ('' when unknown). */
+// Like explain(), but never hides the cause: unknown errors include Supabase's own message.
+export function reason(err) {
+  const known = explain(err);
+  if (known) return known;
+  const m = String(err?.message || err || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return m ? `Something went wrong: ${m}` : 'Something went wrong. Try again.';
+}
+
 export function explain(err) {
   const m = String(err?.message || err || '');
   const code = String(err?.code || '');
   if (code === 'PGRST204' || code === '42703' || /column .* does not exist|Could not find the '.*' column/i.test(m))
     return 'The database needs the latest update. In Supabase open SQL Editor, paste all of the newest supabase/schema.sql and press Run.';
+  if (code === '42501' || /permission denied for (table|schema|function)/i.test(m))
+    return 'The database is missing permissions the portal needs. In Supabase open SQL Editor, paste all of the newest supabase/schema.sql and press Run.';
+  if (/Database error (creating|saving|updating|deleting)/i.test(m))
+    return 'The database rejected the new account. In Supabase open SQL Editor, paste all of the newest supabase/schema.sql and press Run, then try again.';
   if (code === 'PGRST205' || code === '42P01' || /does not exist|Could not find the table/i.test(m))
     return 'The database tables are missing. In Supabase open SQL Editor, paste all of supabase/schema.sql and press Run.';
   if (/Invalid API key|invalid.*jwt|JWSError|No API key/i.test(m))

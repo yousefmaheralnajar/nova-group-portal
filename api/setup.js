@@ -6,7 +6,7 @@
 //   tokenOk:  the token in the link matches SETUP_TOKEN (never echoes the token)
 //   problems: plain-English reasons the setup can't work yet
 // POST /api/setup { token, full_name, email, password } → creates the admin
-import { settings, serviceClient, send, readBody, safeEqual, explain, EMAIL_RE } from './_lib.js';
+import { settings, serviceClient, send, readBody, safeEqual, explain, reason, EMAIL_RE } from './_lib.js';
 
 async function adminExists(sb) {
   // A normal GET (not HEAD) so Supabase's error message, if any, comes back in the body.
@@ -47,13 +47,40 @@ export default async function handler(req, res) {
     if (!EMAIL_RE.test(email)) return send(res, 400, { error: 'Enter a valid email.' });
     if (password.length < 8) return send(res, 400, { error: 'Password must be at least 8 characters.' });
 
+    let id, created = false;
     const { data, error } = await sb.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name } });
-    if (error) return send(res, 400, { error: explain(error) || (/already/i.test(error.message) ? 'An account with this email already exists.' : error.message) });
-    const { error: pe } = await sb.from('profiles').upsert({ id: data.user.id, email, full_name, role: 'admin', active: true, pending: false });
-    if (pe) throw pe;
+    if (!error) { id = data.user.id; created = true; }
+    else if (/already|exists|registered/i.test(error.message)) {
+      // The email already has a login (e.g. it signed up first, or an earlier setup attempt
+      // stopped halfway). The setup token proves who you are and there is no admin yet,
+      // so make that login the admin, with the password just entered.
+      id = await findUserId(sb, email);
+      if (!id) return send(res, 400, { error: 'An account with this email already exists, but it couldn’t be found. Use a different email.' });
+      const { error: ue } = await sb.auth.admin.updateUserById(id, { password, email_confirm: true, ban_duration: 'none' });
+      if (ue) throw ue;
+    } else return send(res, 400, { error: reason(error) });
+
+    const { error: pe } = await sb.from('profiles').upsert({ id, email, full_name, role: 'admin', active: true, pending: false });
+    if (pe) {
+      if (created) await sb.auth.admin.deleteUser(id).catch(() => {});   // don't leave a half-made login behind
+      throw pe;
+    }
     return send(res, 201, { ok: true });
   } catch (e) {
     console.error(e);
-    return send(res, 500, { error: explain(e) || 'Something went wrong. Try again.' });
+    return send(res, 500, { error: reason(e) });
   }
+}
+
+async function findUserId(sb, email) {
+  const { data: p } = await sb.from('profiles').select('id').eq('email', email).limit(1);
+  if (p && p[0]) return p[0].id;
+  for (let page = 1; page <= 20; page++) {
+    const { data, error } = await sb.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw error;
+    const u = (data?.users || []).find(x => String(x.email || '').toLowerCase() === email);
+    if (u) return u.id;
+    if ((data?.users || []).length < 1000) break;
+  }
+  return null;
 }

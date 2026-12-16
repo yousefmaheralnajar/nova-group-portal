@@ -3,7 +3,7 @@
 //   POST   {…}        → create an active account
 //   PATCH  {id, …}    → change role / access / password; {active:true} also approves a sign-up
 //   DELETE {id}       → decline a sign-up that is still waiting for approval
-import { settings, serviceClient, send, readBody, requireAdmin, explain, EMAIL_RE } from './_lib.js';
+import { settings, serviceClient, send, readBody, requireAdmin, reason, EMAIL_RE } from './_lib.js';
 
 const FOREVER = '876000h';
 
@@ -30,10 +30,10 @@ export default async function handler(req, res) {
       if (!EMAIL_RE.test(email)) return send(res, 400, { error: 'Enter a valid email.' });
       if (password.length < 8) return send(res, 400, { error: 'Password must be at least 8 characters.' });
       const { data, error } = await sb.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name } });
-      if (error) return send(res, 400, { error: /already/i.test(error.message) ? 'An account with this email already exists.' : error.message });
+      if (error) return send(res, 400, { error: /already|exists|registered/i.test(error.message) ? 'An account with this email already exists.' : reason(error) });
       const { data: prof, error: pe } = await sb.from('profiles')
         .upsert({ id: data.user.id, email, full_name, role, active: true, pending: false }).select().single();
-      if (pe) throw pe;
+      if (pe) { await sb.auth.admin.deleteUser(data.user.id).catch(() => {}); throw pe; }
       return send(res, 201, { user: prof });
     }
 
@@ -83,6 +83,6 @@ export default async function handler(req, res) {
     return send(res, 405, { error: 'Method not allowed' });
   } catch (e) {
     console.error(e);
-    return send(res, 500, { error: explain(e) || 'Something went wrong. Try again.' });
+    return send(res, 500, { error: reason(e) });
   }
 }
