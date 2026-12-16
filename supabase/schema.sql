@@ -13,6 +13,8 @@ create table if not exists public.profiles (
   active      boolean not null default true,
   created_at  timestamptz not null default now()
 );
+-- pending = signed up and waiting for an admin to approve (added in v2; safe on existing projects)
+alter table public.profiles add column if not exists pending boolean not null default false;
 
 -- ---------- appointments ----------
 create table if not exists public.appointments (
@@ -51,12 +53,15 @@ language sql stable security definer set search_path = public as $$
   select exists(select 1 from public.profiles where id = auth.uid() and active);
 $$;
 
--- new login -> profile (always an agent; admins promote through the app)
+-- new login -> profile. Every new login starts as an agent WAITING FOR APPROVAL (not active),
+-- however it was created. Admin-created accounts and the first admin are activated by the
+-- server straight after creation; self sign-ups stay pending until an admin approves them.
 create or replace function public.handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  insert into public.profiles(id, email, full_name)
-  values (new.id, coalesce(new.email,''), coalesce(new.raw_user_meta_data->>'full_name',''))
+  insert into public.profiles(id, email, full_name, phone, role, active, pending)
+  values (new.id, coalesce(new.email,''), coalesce(new.raw_user_meta_data->>'full_name',''),
+          coalesce(new.raw_user_meta_data->>'phone',''), 'agent', false, true)
   on conflict (id) do nothing;
   return new;
 end $$;
@@ -70,6 +75,7 @@ language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is not null and not public.is_admin() then
     if new.role is distinct from old.role or new.active is distinct from old.active
+       or new.pending is distinct from old.pending
        or new.email is distinct from old.email or new.id is distinct from old.id then
       raise exception 'Only admins can change roles or access';
     end if;

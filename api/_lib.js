@@ -66,6 +66,8 @@ export function serviceClient() {
 export function explain(err) {
   const m = String(err?.message || err || '');
   const code = String(err?.code || '');
+  if (code === 'PGRST204' || code === '42703' || /column .* does not exist|Could not find the '.*' column/i.test(m))
+    return 'The database needs the latest update. In Supabase open SQL Editor, paste all of the newest supabase/schema.sql and press Run.';
   if (code === 'PGRST205' || code === '42P01' || /does not exist|Could not find the table/i.test(m))
     return 'The database tables are missing. In Supabase open SQL Editor, paste all of supabase/schema.sql and press Run.';
   if (/Invalid API key|invalid.*jwt|JWSError|No API key/i.test(m))

@@ -24,7 +24,7 @@
       <a href="#new" data-v="new" class="ag-only">New appointment</a>
       <a href="#mine" data-v="mine" class="ag-only">My appointments <span class="badge" id="b-mine" hidden></span></a>
       <a href="#review" data-v="review" class="ad-only">Review <span class="badge" id="b-rev" hidden></span></a>
-      <a href="#team" data-v="team" class="ad-only">Team</a>
+      <a href="#team" data-v="team" class="ad-only">Team <span class="badge" id="b-team" hidden></span></a>
       <a href="#account" data-v="account">My account</a>
     </nav>
     <div class="hero"><h1 id="title">Welcome back</h1><p id="sub">Sign in to submit and track appointments.</p></div>
@@ -43,7 +43,25 @@
       <button class="btn primary wide" type="submit" id="loginBtn">Sign in</button>
     </form>
     <p class="small"><button class="link" type="button" id="forgotBtn">Forgot password?</button></p>
-    <p class="small muted">Accounts are created by your Nova Group admin.</p>
+    <div class="divider"></div>
+    <p class="small center">New agent? <button class="link" type="button" data-go="signup">Create an account</button></p>
+  </section>
+
+  <section id="v-signup" class="panel narrow" hidden>
+    <form id="signupF" novalidate>
+      <p class="lead">Create your agent account. An admin approves it before you can sign in.</p>
+      <div class="field"><label for="gname">Full name <i>*</i></label><input id="gname" autocomplete="name"></div>
+      <div class="field"><label for="gemail">Email <i>*</i></label><input id="gemail" type="email" autocomplete="username" inputmode="email"></div>
+      <div class="field"><label for="gphone">Phone <i>*</i></label><input id="gphone" inputmode="tel" autocomplete="tel" placeholder="(555) 000-0000"></div>
+      <div class="field"><label for="gpass">Password <i>*</i></label><input id="gpass" type="password" autocomplete="new-password"><div class="hint">At least 8 characters.</div></div>
+      <div class="hp" aria-hidden="true"><label for="gsite">Website</label><input id="gsite" tabindex="-1" autocomplete="off"></div>
+      <div class="msg" id="signupMsg"></div>
+      <button class="btn primary wide" type="submit" id="signupBtn">Create account</button>
+    </form>
+    <div id="signupDone" hidden>
+      <p class="lead"><b>Thanks — your account is waiting for approval.</b> An admin will review it. Once it’s approved you can sign in with the email and password you just chose.</p>
+    </div>
+    <p class="small"><button class="link" type="button" data-go="login">Back to sign in</button></p>
   </section>
 
   <section id="v-forgot" class="panel narrow" hidden>
@@ -170,6 +188,10 @@
       <div class="head"><h2>Agent performance</h2></div>
       <div class="key"><span style="--c:var(--ok)">Approved</span><span style="--c:var(--wait)">Pending</span><span style="--c:var(--bad)">Disapproved</span></div>
       <div class="agents" id="agents"></div>
+    </div>
+    <div class="panel pending-panel" id="pendingPanel" hidden>
+      <div class="head"><h2>Waiting for approval</h2></div>
+      <div class="list" id="plist"></div>
     </div>
     <div class="panel">
       <div class="head"><h2>Add an account</h2></div>

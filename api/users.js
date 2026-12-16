@@ -1,4 +1,8 @@
-// Admin-only account management: list, create and update agent/admin logins.
+// Admin-only account management: list, create, approve, update and decline logins.
+//   GET               → all accounts (pending sign-ups included)
+//   POST   {…}        → create an active account
+//   PATCH  {id, …}    → change role / access / password; {active:true} also approves a sign-up
+//   DELETE {id}       → decline a sign-up that is still waiting for approval
 import { settings, serviceClient, send, readBody, requireAdmin, explain, EMAIL_RE } from './_lib.js';
 
 const FOREVER = '876000h';
@@ -11,7 +15,7 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
-      const { data, error } = await sb.from('profiles').select('id, email, full_name, phone, role, active, created_at').order('created_at');
+      const { data, error } = await sb.from('profiles').select('id, email, full_name, phone, role, active, pending, created_at').order('created_at');
       if (error) throw error;
       return send(res, 200, { users: data });
     }
@@ -28,7 +32,7 @@ export default async function handler(req, res) {
       const { data, error } = await sb.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name } });
       if (error) return send(res, 400, { error: /already/i.test(error.message) ? 'An account with this email already exists.' : error.message });
       const { data: prof, error: pe } = await sb.from('profiles')
-        .upsert({ id: data.user.id, email, full_name, role, active: true }).select().single();
+        .upsert({ id: data.user.id, email, full_name, role, active: true, pending: false }).select().single();
       if (pe) throw pe;
       return send(res, 201, { user: prof });
     }
@@ -42,6 +46,7 @@ export default async function handler(req, res) {
       const patch = {};
       if (b.role === 'agent' || b.role === 'admin') patch.role = b.role;
       if (typeof b.active === 'boolean') patch.active = b.active;
+      if (b.active === true) patch.pending = false;          // approving a sign-up
       if (typeof b.full_name === 'string' && b.full_name.trim().length >= 2) patch.full_name = b.full_name.trim();
       if (typeof b.phone === 'string') patch.phone = b.phone.trim();
       const authPatch = {};
@@ -63,7 +68,18 @@ export default async function handler(req, res) {
       return send(res, 200, { user: prof });
     }
 
-    res.setHeader('Allow', 'GET, POST, PATCH');
+    if (req.method === 'DELETE') {
+      const id = String(readBody(req).id || '');
+      if (!id || id === me.id) return send(res, 400, { error: 'Missing account.' });
+      const { data: p, error: ge } = await sb.from('profiles').select('id, pending').eq('id', id).single();
+      if (ge || !p) return send(res, 404, { error: 'That account no longer exists.' });
+      if (!p.pending) return send(res, 400, { error: 'Only sign-ups waiting for approval can be declined. Deactivate other accounts instead.' });
+      const { error } = await sb.auth.admin.deleteUser(id);
+      if (error) return send(res, 400, { error: error.message });
+      return send(res, 200, { ok: true });
+    }
+
+    res.setHeader('Allow', 'GET, POST, PATCH, DELETE');
     return send(res, 405, { error: 'Method not allowed' });
   } catch (e) {
     console.error(e);

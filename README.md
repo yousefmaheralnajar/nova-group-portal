@@ -12,7 +12,9 @@ agent's numbers, and manage who can sign in.
 ### 1. Create the database (Supabase)
 1. Sign in at [supabase.com](https://supabase.com) → **New project**. Name it `nova-group`, pick the region closest to your team, set a database password (keep it somewhere safe) and create it.
 2. When it's ready, open **SQL Editor** → **New query**, paste the whole of [`supabase/schema.sql`](supabase/schema.sql) and press **Run**. You should see "Success. No rows returned".
-3. Open **Authentication → Sign In / Providers** and turn **off** "Allow new users to sign up". (Only admins create accounts, from the portal's Team page.)
+3. Open **Authentication → Sign In / Providers** and turn **off** "Allow new users to sign up". (Agents sign up through the portal's own "Create an account" page instead, and every new account waits for an admin's approval.)
+
+> **Updating an existing install?** Paste and run the newest `supabase/schema.sql` again — it's safe to re-run and keeps your data. The portal tells you if the database needs this.
 4. Open **Project Settings → API Keys** (or **Data API**) and keep this tab open. You need:
    - **Project URL** (looks like `https://abcd1234.supabase.co`)
    - **anon / publishable** key
@@ -41,7 +43,12 @@ In Supabase → **Authentication → URL Configuration**, set **Site URL** to yo
 and add the same address to **Redirect URLs**.
 
 ### 5. Add your team
-In the portal go to **Team → Add an account**. Choose Agent or Admin, press **Generate** for a
+**Agents sign up themselves:** on the sign-in page they press **Create an account** and enter
+their name, email, phone and a password. They can't sign in yet — their request appears under
+**Team → Waiting for approval** (the Team tab shows a gold count). Press **Approve** to let them
+in, or **Decline** (press twice to confirm) to remove the request.
+
+**Or add someone directly:** go to **Team → Add an account**. Choose Agent or Admin, press **Generate** for a
 temporary password, then **Copy details** and send them to the person. They can change their
 password under **My account**.
 
@@ -55,9 +62,9 @@ Enforced by the database itself (`supabase/schema.sql`), not just the screens:
 | Edit an appointment | their own, until approved; editing sends it back to pending | |
 | Approve / disapprove | | ✓ (disapproving needs a reason) |
 | Delete appointments | | ✓ |
-| Create accounts, change roles, deactivate, reset passwords | | ✓ |
+| Approve sign-ups, create accounts, change roles, deactivate, reset passwords | | ✓ |
 
-Deactivated accounts can't sign in and lose access straight away.
+New sign-ups can't see or submit anything until an admin approves them. Deactivated accounts can't sign in and lose access straight away.
 
 ## Custom domain
 Vercel → your project → **Settings → Domains** → add e.g. `portal.yourdomain.com` and follow
@@ -68,6 +75,7 @@ the DNS instructions. Then update the Site URL in step 4.
 public/          the site (index.html, app.js, styles.css)
 api/config.js    gives the browser the public Supabase URL + anon key
 api/users.js     admin-only account management (uses the service key)
+api/signup.js    agent sign-up requests (start pending, inactive)
 api/setup.js     one-time first-admin creation (needs SETUP_TOKEN)
 supabase/schema.sql   tables, security rules and triggers (safe to re-run)
 ```

@@ -40,6 +40,7 @@ const dbErr = (e, fallback) => {
 const VIEWS = {
   login: ['Welcome back', 'Sign in to submit and track appointments.'],
   forgot: ['Reset your password', 'We’ll email you a secure link.'],
+  signup: ['Join Nova Group', 'Create your agent account. An admin approves new accounts.'],
   reset: ['Set a new password', 'You’re almost back in.'],
   setup: ['Set up Nova Group', 'Create the first admin account to get started.'],
   new: ['Submit an appointment', 'Fill in every field. Your submission goes straight to the admin team for approval.'],
@@ -52,7 +53,7 @@ const AG = ['new', 'mine', 'account'], AD = ['review', 'team', 'account'];
 function route() {
   let v = location.hash.slice(1);
   if (recovery) v = 'reset';
-  else if (!session) v = (setupNeeded && setupToken) ? 'setup' : (v === 'forgot' ? 'forgot' : 'login');
+  else if (!session) v = (setupNeeded && setupToken) ? 'setup' : (v === 'forgot' || v === 'signup' ? v : 'login');
   else { const ok = admin ? AD : AG; if (!ok.includes(v)) v = ok[0]; }
   for (const k in VIEWS) $('#v-' + k).hidden = k !== v;
   document.querySelectorAll('nav a').forEach(a => a.toggleAttribute('aria-current', a.dataset.v === v));
@@ -84,6 +85,26 @@ $('#loginF').addEventListener('submit', async e => {
   else $('#lpass').value = '';
 });
 $('#forgotBtn').addEventListener('click', () => { $('#femail').value = $('#lemail').value; location.hash = 'forgot'; route(); });
+$('#gphone').addEventListener('input', e => { e.target.value = fmtPhone(e.target.value); });
+$('#signupF').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = $('#signupMsg'); msg.textContent = '';
+  const body = { full_name: $('#gname').value.trim(), email: $('#gemail').value.trim(), phone: $('#gphone').value.trim(), password: $('#gpass').value, website: $('#gsite').value };
+  if (body.full_name.length < 2) { msg.textContent = 'Enter your full name.'; $('#gname').focus(); return; }
+  if (!EMAIL_RE.test(body.email)) { msg.textContent = 'Enter a valid email.'; $('#gemail').focus(); return; }
+  if (digits(body.phone).length !== 10) { msg.textContent = 'Enter a 10-digit phone number.'; $('#gphone').focus(); return; }
+  if (body.password.length < 8) { msg.textContent = 'Use at least 8 characters for your password.'; $('#gpass').focus(); return; }
+  const b = $('#signupBtn'); b.disabled = true; b.textContent = 'Creating…';
+  try {
+    const r = await fetch('/api/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { msg.textContent = j.error || 'Couldn’t create the account. Try again.'; return; }
+    $('#signupF').hidden = true; $('#signupDone').hidden = false;
+    $('#lemail').value = body.email; $('#signupF').reset();
+  } catch { msg.textContent = 'Couldn’t reach the server. Check your connection and try again.'; }
+  finally { b.disabled = false; b.textContent = 'Create account'; }
+});
+document.querySelectorAll('[data-go=signup]').forEach(x => x.addEventListener('click', () => { $('#signupF').hidden = false; $('#signupDone').hidden = true; $('#signupMsg').textContent = ''; }));
 $('#forgotF').addEventListener('submit', async e => {
   e.preventDefault();
   const email = $('#femail').value.trim(), msg = $('#forgotMsg');
@@ -130,7 +151,8 @@ async function onSession() {
   if (error || !prof || !prof.active) {
     await sb.auth.signOut();
     const em = String(error?.message || '');
-    $('#loginMsg').textContent = prof && !prof.active ? 'This account has been deactivated. Contact your admin.'
+    $('#loginMsg').textContent = prof && prof.pending ? 'Your account is waiting for an admin to approve it. You can sign in once it’s approved.'
+      : prof && !prof.active ? 'This account has been deactivated. Contact your admin.'
       : /does not exist|Could not find the table/i.test(em) ? 'The database tables are missing. Run supabase/schema.sql in the Supabase SQL Editor.'
       : 'Your account isn’t set up. Contact your admin.';
     return;
@@ -150,7 +172,7 @@ async function onSession() {
 let reloadT = 0;
 const queueReload = () => { clearTimeout(reloadT); reloadT = setTimeout(loadData, 400); };
 document.addEventListener('visibilitychange', () => { if (!document.hidden && me) queueReload(); });
-setInterval(() => { if (me && !document.hidden) loadData(); }, 60000);
+setInterval(() => { if (me && !document.hidden) { loadData(); if (admin) loadUsers(); } }, 60000);
 
 async function loadData() {
   if (!me) return;
@@ -373,13 +395,22 @@ async function loadUsers() {
   catch (e) { $('#ulist').innerHTML = `<tr><td colspan="5">${esc(e.message)}</td></tr>`; }
 }
 function renderTeam() {
-  const ids = [...new Set([...[...people.values()].filter(p => p.role === 'agent').map(p => p.id), ...appts.map(a => a.agent_id)])];
+  const waiting = new Set(users.filter(u => u.pending).map(u => u.id));
+  const ids = [...new Set([...[...people.values()].filter(p => p.role === 'agent' && !waiting.has(p.id)).map(p => p.id), ...appts.map(a => a.agent_id)])];
   const per = ids.map(id => { const rs = appts.filter(a => a.agent_id === id); return { id, last: rs.reduce((m, a) => Math.max(m, Date.parse(a.created_at)), 0), ...count(rs) }; }).sort((x, y) => y.total - x.total);
   $('#agents').innerHTML = per.length ? per.map(x => `<div class="ag"><div><b>${esc(nm(x.id))}</b><small>${esc(people.get(x.id)?.phone || '')}${x.last ? (people.get(x.id)?.phone ? ' · ' : '') + 'last ' + esc(ago(x.last)) : ''}</small></div><div class="bar">${bar(x)}</div><small>${x.total} submitted · ${x.total ? Math.round(x.approved / x.total * 100) : 0}% approved</small></div>`).join('')
     : '<div class="empty">No agents yet. Add one below.</div>';
 }
 function renderUsers() {
-  $('#ulist').innerHTML = users.map(u => `<tr data-u="${esc(u.id)}">
+  const waiting = users.filter(u => u.pending);
+  const bt = $('#b-team'); bt.hidden = !waiting.length; bt.textContent = waiting.length;
+  $('#pendingPanel').hidden = !waiting.length;
+  $('#plist').innerHTML = waiting.map(u => `<div class="preq" data-u="${esc(u.id)}">
+    <div><b>${esc(u.full_name || '—')}</b><small>${esc(u.email)}${u.phone ? ' · ' + esc(u.phone) : ''} · signed up ${esc(ago(u.created_at))}</small></div>
+    <button class="btn sm ok" data-act="approve">Approve</button><button class="btn sm bad" data-act="decline">Decline</button>
+  </div>`).join('');
+  renderTeam();
+  $('#ulist').innerHTML = users.filter(u => !u.pending).map(u => `<tr data-u="${esc(u.id)}">
     <td><b>${esc(u.full_name || '—')}</b>${u.id === me.id ? ' <span class="tag">You</span>' : ''}</td>
     <td>${esc(u.email)}</td>
     <td><select data-act="role" aria-label="Account type" ${u.id === me.id ? 'disabled' : ''}><option value="agent" ${u.role === 'agent' ? 'selected' : ''}>Agent</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></td>
@@ -407,6 +438,25 @@ $('#ulist').addEventListener('click', async e => {
     if (pw.length < 8) { toast('Use at least 8 characters'); return; }
     try { await api('/api/users', 'PATCH', { id: uid, password: pw }); const uu = users.find(x => x.id === uid); tr.remove(); showCreds(uu.full_name, uu.email, pw, 'New password set'); }
     catch (err) { toast(err.message); }
+  }
+});
+$('#plist').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const row = b.closest('.preq'), id = row.dataset.u, u = users.find(x => x.id === id);
+  if (!u) return;
+  if (b.dataset.act === 'approve') {
+    b.disabled = true;
+    try { await api('/api/users', 'PATCH', { id, active: true }); toast(`${u.full_name || u.email} approved — they can sign in now`); loadUsers(); loadData(); }
+    catch (err) { toast(err.message); b.disabled = false; }
+  } else if (b.dataset.act === 'decline') {
+    if (!b.dataset.armed) {
+      b.dataset.armed = '1'; b.textContent = 'Confirm decline';
+      setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Decline'; } }, 4000);
+      return;
+    }
+    b.disabled = true;
+    try { await api('/api/users', 'DELETE', { id }); toast('Sign-up declined and removed'); loadUsers(); }
+    catch (err) { toast(err.message); b.disabled = false; }
   }
 });
 function genPw() {

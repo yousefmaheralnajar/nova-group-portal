@@ -49,7 +49,7 @@ export default async function handler(req, res) {
 
     const { data, error } = await sb.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name } });
     if (error) return send(res, 400, { error: explain(error) || (/already/i.test(error.message) ? 'An account with this email already exists.' : error.message) });
-    const { error: pe } = await sb.from('profiles').upsert({ id: data.user.id, email, full_name, role: 'admin', active: true });
+    const { error: pe } = await sb.from('profiles').upsert({ id: data.user.id, email, full_name, role: 'admin', active: true, pending: false });
     if (pe) throw pe;
     return send(res, 201, { ok: true });
   } catch (e) {
