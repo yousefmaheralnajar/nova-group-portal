@@ -1,0 +1,5 @@
+Third-party files served by the portal:
+- supabase-js 2.119.2 (MIT) — Supabase
+- transformers.js 4.3.2 (Apache-2.0, see LICENSE-transformers.txt) — Hugging Face
+- ONNX Runtime Web 1.31.0-dev.20260914 (MIT) — Microsoft, files in ort/
+The Whisper speech model (onnx-community/whisper-base.en, MIT, OpenAI) is downloaded by the browser from Hugging Face.

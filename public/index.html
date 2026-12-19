@@ -24,7 +24,9 @@
       <a href="#new" data-v="new" class="ag-only">New appointment</a>
       <a href="#mine" data-v="mine" class="ag-only">My appointments <span class="badge" id="b-mine" hidden></span></a>
       <a href="#review" data-v="review" class="ad-only">Review <span class="badge" id="b-rev" hidden></span></a>
+      <a href="#calendar" data-v="calendar">Calendar</a>
       <a href="#team" data-v="team" class="ad-only">Team <span class="badge" id="b-team" hidden></span></a>
+      <a href="#settings" data-v="settings" class="ad-only">Settings</a>
       <a href="#account" data-v="account">My account</a>
     </nav>
     <div class="hero"><h1 id="title">Welcome back</h1><p id="sub">Sign in to submit and track appointments.</p></div>
@@ -124,6 +126,23 @@
             </div><div class="msg"></div></div>
         </div>
       </fieldset>
+      <fieldset id="recFs"><legend><span>4</span>Call recording</legend>
+        <div data-f="recording">
+          <p class="lead" id="recLead">Add the call recording. It’s turned into text on this computer, then the AI checks the call against the appointment.</p>
+          <div class="seg" role="radiogroup" aria-label="How to add the recording" id="recSrc">
+            <input type="radio" name="recsrc" id="rs1" value="file" checked><label for="rs1">Upload a file</label>
+            <input type="radio" name="recsrc" id="rs2" value="link"><label for="rs2">Paste a link</label>
+          </div>
+          <div class="recin" id="recFileBox"><label class="sr" for="recfile">Recording file</label><input type="file" id="recfile" accept="audio/*,video/mp4,video/webm,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.webm,.flac,.mp4"><div class="hint">MP3, WAV, M4A and most audio files, up to 50 MB.</div></div>
+          <div class="recin" id="recLinkBox" hidden><label class="sr" for="reclink">Recording link</label><div class="inrow"><input id="reclink" type="url" inputmode="url" autocomplete="off" placeholder="https://… direct link to the recording"><button class="btn sm dark" type="button" id="recLinkBtn">Use link</button></div><div class="hint">Use the recording’s direct download link from your dialer.</div></div>
+          <div class="recstat" id="recStat" hidden>
+            <div class="rsline"><span id="recTxt" role="status"></span><span class="rsbtns"><button type="button" class="link" id="recRetry" hidden>Try again</button><button type="button" class="link" id="recClear">Remove</button></span></div>
+            <div class="prog" id="recProg"><i id="recBar"></i></div>
+            <details id="recPrev" hidden><summary>Show transcript</summary><div class="tx" id="recTx"></div></details>
+          </div>
+          <div class="msg"></div>
+        </div>
+      </fieldset>
       <div class="actions">
         <button class="btn primary" id="go" type="submit">Submit appointment</button>
         <button class="btn" type="button" id="clear">Clear form</button>
@@ -179,6 +198,35 @@
         <select id="fs" aria-label="Sort"><option value="appt">Soonest appointment</option><option value="new">Newest submitted</option></select>
       </div>
       <div class="list" id="rlist"></div>
+    </div>
+  </section>
+
+  <!-- BOTH: calendar -->
+  <section id="v-calendar" hidden>
+    <div class="panel">
+      <div class="head"><h2 id="calTitle">Calendar</h2><div class="calnav"><button class="btn sm" type="button" id="calPrev" aria-label="Previous month">‹</button><button class="btn sm" type="button" id="calToday">Today</button><button class="btn sm" type="button" id="calNext" aria-label="Next month">›</button></div></div>
+      <div class="key"><span style="--c:var(--ok)">Approved</span><span style="--c:var(--wait)">Pending</span><span style="--c:var(--bad)">Disapproved</span></div>
+      <div class="cal" id="cal" role="grid" aria-labelledby="calTitle"></div>
+    </div>
+    <div class="panel">
+      <div class="head"><h2 id="dayTitle">Appointments</h2></div>
+      <div class="list" id="dayList"></div>
+    </div>
+  </section>
+
+  <!-- ADMIN: settings -->
+  <section id="v-settings" hidden>
+    <div class="panel">
+      <div class="head"><h2>AI quality check</h2><span class="role-pill" id="aiState"></span></div>
+      <p class="lead" id="aiHelp"></p>
+      <form id="setF" novalidate>
+        <label class="check"><input type="checkbox" id="sQa"><span><b>Run the AI check on every submission.</b> It approves or disapproves each appointment and writes a report. Admins can override any decision.</span></label>
+        <label class="check"><input type="checkbox" id="sRec"><span><b>Require a call recording</b> with every submission.</span></label>
+        <div class="field"><label for="sRules">Rules the AI checks</label><textarea id="sRules" rows="9"></textarea>
+          <div class="hint">Write them the way you’d explain them to a new QA person, one rule per line. An appointment passes only if every rule is met.</div></div>
+        <div class="msg" id="setMsg"></div>
+        <button class="btn dark" type="submit" id="setBtn">Save settings</button>
+      </form>
     </div>
   </section>
 

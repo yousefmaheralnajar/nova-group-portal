@@ -13,6 +13,7 @@ const ago = t => { if (!t) return ''; const ms = typeof t === 'number' ? t : Dat
 const digits = s => String(s || '').replace(/\D/g, '');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LBL = { pending: 'Pending', approved: 'Approved', rejected: 'Disapproved' };
+const OUT = { showed: 'Showed', no_show: 'No-show', sold: 'Sold', cancelled: 'Cancelled' };
 const opts = (arr, f = x => [x, x]) => arr.map(x => { const [v, l] = f(x); return `<option value="${esc(v)}">${esc(l)}</option>`; }).join('');
 const fmtPhone = v => { const d = digits(v).slice(0, 10); if (d.length < 4) return d; if (d.length < 7) return `(${d.slice(0, 3)}) ${d.slice(3)}`; return `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`; };
 
@@ -24,13 +25,14 @@ $('#appt_date').min = today();
 
 let sb = null, session = null, me = null, admin = false, recovery = false, setupToken = '', setupNeeded = false;
 let appts = [], people = new Map(), users = [];
-let editing = null, mFilter = 'all', rFilter = 'pending', campTouched = false, reviewDirty = false, channel = null;
+let editing = null, mFilter = 'all', rFilter = 'all', campTouched = false, reviewDirty = false, channel = null;
+let aiReady = false, qaCfg = { qa_enabled: true, require_recording: true, qa_criteria: '' };
 
 const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('on'), 3600); };
 const note = t => { const n = $('#note'); n.hidden = !t; n.textContent = t || ''; };
 const dbErr = (e, fallback) => {
   const m = String(e?.message || '');
-  if (/reason is required|Approved appointments|Only admins/.test(m)) return m;
+  if (/reason is required|Approved appointments|Only admins|Recording must be|Only approved/.test(m)) return m;
   if (/row-level security|permission denied/i.test(m)) return 'Your account isn’t allowed to do that. Ask an admin.';
   if (/JWT|session/i.test(m)) return 'Your session expired. Please sign in again.';
   return fallback;
@@ -43,13 +45,15 @@ const VIEWS = {
   signup: ['Join Nova Group', 'Create your agent account. An admin approves new accounts.'],
   reset: ['Set a new password', 'You’re almost back in.'],
   setup: ['Set up Nova Group', 'Create the first admin account to get started.'],
-  new: ['Submit an appointment', 'Fill in every field. Your submission goes straight to the admin team for approval.'],
-  mine: ['My appointments', 'Everything you have submitted, with the admin decision and any comment.'],
+  new: ['Submit an appointment', 'Fill in every field and add the call recording. The AI checks the call and approves or disapproves it; admins can override.'],
+  mine: ['My appointments', 'Everything you have submitted, with the decision, the reason and the AI report.'],
+  calendar: ['Calendar', 'Appointments by day. Pick a day to see who is booked.'],
+  settings: ['Settings', 'How the AI quality check works.'],
   account: ['My account', 'Your profile and password.'],
-  review: ['Review submissions', 'Approve or disapprove each appointment. A disapproval needs a reason, which the agent sees.'],
+  review: ['Review submissions', 'The AI checks every call and decides. Read its report, listen to the call, and override any decision.'],
   team: ['Team', 'Agent performance, and the accounts that can sign in.'],
 };
-const AG = ['new', 'mine', 'account'], AD = ['review', 'team', 'account'];
+const AG = ['new', 'mine', 'calendar', 'account'], AD = ['review', 'calendar', 'team', 'settings', 'account'];
 function route() {
   let v = location.hash.slice(1);
   if (recovery) v = 'reset';
@@ -163,6 +167,7 @@ async function onSession() {
   $('#who').innerHTML = `<span>${esc(me.full_name || me.email)}</span><span class="role">${admin ? 'Admin' : 'Agent'}</span><button type="button" id="outBtn">Sign out</button>`;
   $('#outBtn').addEventListener('click', signOut);
   renderAccount(); route();
+  await loadSettings();
   await loadData();
   channel = sb.channel('appts-' + me.id)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments' }, () => queueReload())
@@ -173,6 +178,13 @@ let reloadT = 0;
 const queueReload = () => { clearTimeout(reloadT); reloadT = setTimeout(loadData, 400); };
 document.addEventListener('visibilitychange', () => { if (!document.hidden && me) queueReload(); });
 setInterval(() => { if (me && !document.hidden) { loadData(); if (admin) loadUsers(); } }, 60000);
+
+async function loadSettings() {
+  const { data } = await sb.from('settings').select('*').eq('id', 1).maybeSingle();
+  if (data) qaCfg = data;
+  renderRecLead();
+  if (admin) renderSettings();
+}
 
 async function loadData() {
   if (!me) return;
@@ -187,8 +199,9 @@ async function loadData() {
     people = new Map((ps || []).map(p => [p.id, p]));
     renderReview(); renderTeam();
   } else {
-    renderMine();
+    renderMine(); autoRunQa();
   }
+  renderCalendar();
 }
 
 /* ---------------- agent form ---------------- */
@@ -218,10 +231,155 @@ function check(o) {
   if (!o.appt_time) er.appt_time = 'Pick a time';
   if (!o.campaign) er.campaign = 'Choose a campaign';
   if (!o.appt_type) er.appt_type = 'Choose in-person or virtual';
-  document.querySelectorAll('[data-f]').forEach(w => { const m = er[w.dataset.f] || ''; w.classList.toggle('err', !!m); w.querySelector('.msg').textContent = m; });
+  if (REC.state === 'working') er.recording = 'Wait until the recording has been turned into text';
+  else if (REC.state === 'error') er.recording = 'Fix the recording (or remove it) before submitting';
+  else if (REC.state === 'none' && qaCfg.require_recording !== false) er.recording = 'Add the call recording';
+  document.querySelectorAll('[data-f]').forEach(w => { const m = er[w.dataset.f] || ''; w.classList.toggle('err', !!m); w.querySelector(':scope > .msg').textContent = m; });
   return er;
 }
 const dupOf = o => { const p = digits(o.phone); return appts.find(a => a.id !== editing && digits(a.phone) === p); };
+
+/* ---------------- call recording → transcript (runs in this browser) ---------------- */
+const MAX_MB = 50, MAX_MIN = 60;
+const MIME = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', webm: 'audio/webm', flac: 'audio/flac', mp4: 'video/mp4' };
+const EXT_OF = { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg', 'audio/webm': 'webm', 'audio/flac': 'flac', 'audio/x-flac': 'flac', 'video/mp4': 'mp4', 'video/webm': 'webm' };
+// state: none | working | ready | error | kept (editing: keep the recording already saved)
+let REC = { state: 'none', job: 0 };
+let worker = null;
+const recSrc = () => document.querySelector('input[name=recsrc]:checked')?.value || 'file';
+function renderRecLead() {
+  const ai = qaCfg.qa_enabled !== false;
+  $('#recLead').textContent = (qaCfg.require_recording !== false ? 'Required. ' : 'Optional. ')
+    + 'Add the call recording. It’s turned into text on this computer' + (ai ? ', then the AI checks the call against this appointment.' : '.');
+}
+function recUi(text, pct = null, kind = '') {
+  $('#recStat').hidden = REC.state === 'none';
+  $('#recTxt').textContent = text; $('#recStat').className = 'recstat ' + kind;
+  $('#recProg').hidden = pct == null; $('#recBar').style.width = (pct || 0) + '%';
+  $('#recRetry').hidden = REC.state !== 'error' || !REC.blob;
+  const showTx = (REC.state === 'ready' || REC.state === 'kept') && REC.transcript;
+  $('#recPrev').hidden = !showTx; if (showTx) $('#recTx').textContent = REC.transcript;
+  $('#recFileBox').hidden = REC.state !== 'none' || recSrc() !== 'file';
+  $('#recLinkBox').hidden = REC.state !== 'none' || recSrc() !== 'link';
+  $('#recSrc').hidden = REC.state !== 'none';
+  const w = document.querySelector('[data-f=recording]'); w.classList.remove('err'); w.querySelector(':scope > .msg').textContent = '';
+}
+const stopWorker = () => { if (worker && worker._job != null) { worker.terminate(); worker = null; } };
+function clearRec() { stopWorker(); REC = { state: 'none', job: REC.job + 1 }; $('#recfile').value = ''; $('#reclink').value = ''; recUi(''); }
+document.querySelectorAll('input[name=recsrc]').forEach(r => r.addEventListener('change', () => recUi('')));
+$('#recClear').addEventListener('click', clearRec);
+$('#recRetry').addEventListener('click', () => { if (REC.blob) processRec(REC.blob, REC.name, { path: REC.path, link: REC.link }); });
+$('#recfile').addEventListener('change', e => { const f = e.target.files?.[0]; if (f) processRec(f, f.name, {}); });
+$('#recLinkBtn').addEventListener('click', useLink);
+$('#reclink').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); useLink(); } });
+
+async function useLink() {
+  const link = $('#reclink').value.trim();
+  if (!/^https?:\/\/\S+$/i.test(link)) { toast('Paste the full link, starting with https://'); $('#reclink').focus(); return; }
+  const job = ++REC.job; REC = { state: 'working', job, link };
+  recUi('Getting the recording from the link…', null);
+  try {
+    const r = await api('/api/fetch-recording', 'POST', { link });
+    if (job !== REC.job) return;
+    const { data: blob, error } = await sb.storage.from('recordings').download(r.path);
+    if (error || !blob) throw new Error('The recording was saved but couldn’t be opened. Try again.');
+    if (job !== REC.job) return;
+    processRec(blob, link.split('/').pop() || 'recording', { path: r.path, link });
+  } catch (err) {
+    if (job !== REC.job) return;
+    REC.state = 'error'; recUi(err.message || 'Couldn’t use that link.', null, 'bad');
+  }
+}
+
+async function decodeAudio(blob) {
+  const C = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!C || !window.Worker) throw new Error('This browser can’t turn recordings into text. Use a recent Chrome, Edge, Safari or Firefox.');
+  const buf = await blob.arrayBuffer();
+  let ab;
+  try { ab = await new C(1, 1, 16000).decodeAudioData(buf); }
+  catch { throw new Error('This file couldn’t be read as audio. Use an MP3, WAV or M4A recording.'); }
+  const n = ab.length, ch = ab.numberOfChannels, out = new Float32Array(n);
+  for (let c = 0; c < ch; c++) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) out[i] += d[i] / ch; }   // both sides of the call
+  return { audio: out, seconds: n / 16000 };
+}
+function transcribe(audio, job, onStatus) {
+  return new Promise((resolve, reject) => {
+    stopWorker();   // a previous recording still being transcribed
+    if (!worker) {
+      worker = new Worker('/transcribe-worker.js', { type: 'module' });
+      worker.onerror = e => { const h = worker._h; worker.terminate(); worker = null; h?.reject(new Error('The transcriber couldn’t start in this browser. Reload the page and try again.')); };
+    }
+    worker._h = { resolve, reject };
+    worker.onmessage = ({ data }) => {
+      if (data.id !== job) return;
+      if (data.type === 'status') onStatus(data);
+      else if (data.type === 'done') { worker._job = null; resolve(data); }
+      else if (data.type === 'error') { worker._job = null; reject(new Error(/fetch|network|load/i.test(data.message) ? 'Couldn’t download the speech model. Check your internet connection and try again.' : 'Transcription failed: ' + data.message)); }
+    };
+    worker._job = job;
+    worker.postMessage({ type: 'run', id: job, audio }, [audio.buffer]);
+  });
+}
+async function processRec(blob, name, { path = null, link = null }) {
+  const job = ++REC.job;
+  REC = { state: 'working', job, blob, name, path, link };
+  if (blob.size > MAX_MB * 1024 * 1024) { REC.state = 'error'; REC.blob = null; recUi(`This file is bigger than ${MAX_MB} MB. Use a smaller or compressed recording.`, null, 'bad'); return; }
+  recUi('Reading the recording…', null);
+  try {
+    const { audio, seconds: rawSeconds } = await decodeAudio(blob); let seconds = rawSeconds;
+    if (job !== REC.job) return;
+    if (seconds < 3) throw new Error('This recording is too short to be a call.');
+    if (seconds > MAX_MIN * 60) throw new Error(`This recording is longer than ${MAX_MIN} minutes. Trim it to the part where the appointment is booked.`);
+    REC.seconds = Math.round(seconds); seconds = REC.seconds;
+    // upload (files only; a link is already saved) while the transcript is made
+    const up = path ? Promise.resolve(path) : uploadRec(blob, name);
+    const est = Math.max(1, Math.round(seconds / 60 * 0.6));
+    const tx = transcribe(audio, job, st => {
+      if (job !== REC.job) return;
+      if (st.stage === 'download') recUi(`Downloading the speech model (one time only, about 80 MB)… ${st.pct}%`, st.pct);
+      else if (st.stage === 'load') recUi('Starting the transcriber…', 100);
+      else recUi(`Turning the ${mmss(seconds)} call into text… ${st.pct}% (about ${est} min, keep this page open)`, st.pct);
+    });
+    const [p, t] = await Promise.all([up, tx]);
+    if (job !== REC.job) return;
+    if (!t.text || t.text.length < 10) throw new Error('No speech was found in this recording. Check it’s the right file.');
+    Object.assign(REC, { state: 'ready', path: p, transcript: t.text, chunks: t.chunks || null });
+    recUi(`Transcript ready · ${mmss(seconds)} call${link ? ' (from link)' : ''}`, null, 'ok');
+  } catch (err) {
+    if (job !== REC.job) return;
+    REC.state = 'error'; recUi(err.message || 'Something went wrong with the recording.', null, 'bad');
+  }
+}
+async function uploadRec(blob, name) {
+  const ext = (String(name).split('.').pop() || '').toLowerCase();
+  const type = EXT_OF[blob.type] ? blob.type : (MIME[ext] || 'audio/mpeg');
+  const path = `${me.id}/${crypto.randomUUID()}.${EXT_OF[type] || 'mp3'}`;
+  const { error } = await sb.storage.from('recordings').upload(path, blob, { contentType: type, upsert: false });
+  if (error) {
+    const m = String(error.message || '');
+    throw new Error(/bucket/i.test(m) ? 'Recording storage isn’t set up yet. Ask your admin to run the newest schema.sql in Supabase.'
+      : /mime|type/i.test(m) ? 'This type of file can’t be saved. Use an MP3, WAV or M4A recording.'
+      : /size|large/i.test(m) ? `This file is too big. Use a recording under ${MAX_MB} MB.`
+      : 'Couldn’t save the recording: ' + m);
+  }
+  return path;
+}
+// AI check after submitting; the result also arrives live in the lists
+const qaAsked = new Set();
+async function runQa(id, lead, quiet = false) {
+  const a = appts.find(x => x.id === id); qaAsked.add(id + ':' + (a?.rev ?? ''));
+  try {
+    const r = await api('/api/qa', 'POST', { id });
+    if (r.skipped) { if (!quiet) toast(r.message); }
+    else toast(r.verdict === 'pass' ? `AI approved ${lead}` : `AI disapproved ${lead}: ${r.reason}`);
+  } catch (err) { if (!quiet) toast('AI check: ' + err.message); }
+  loadData();
+}
+// if the page closed before the check started, start it now (once per submission)
+function autoRunQa() {
+  appts.filter(a => a.status === 'pending' && a.transcript && a.qa_status === 'waiting' && Date.now() - Date.parse(a.updated_at) > 20000 && !qaAsked.has(a.id + ':' + a.rev))
+    .slice(0, 3).forEach(a => runQa(a.id, a.lead_name, true));
+}
 
 const DK = 'nova-draft';
 const saveDraft = () => { if (editing) return; try { localStorage.setItem(DK, JSON.stringify(read())); } catch {} };
@@ -230,7 +388,8 @@ try { const d = JSON.parse(localStorage.getItem(DK) || 'null'); if (d) fill(d); 
 
 function resetForm() {
   editing = null; fill({}); $('#editbar').hidden = true; $('#go').textContent = 'Submit appointment';
-  document.querySelectorAll('[data-f]').forEach(w => { w.classList.remove('err'); w.querySelector('.msg').textContent = ''; });
+  clearRec();
+  document.querySelectorAll('[data-f]').forEach(w => { w.classList.remove('err'); w.querySelector(':scope > .msg').textContent = ''; });
   try { localStorage.removeItem(DK); } catch {}
   route();
 }
@@ -241,20 +400,25 @@ let busy = false, warned = null;
 $('#f').addEventListener('submit', async e => {
   e.preventDefault(); if (busy || !me) return;
   const o = read(); const er = check(o);
-  if (Object.keys(er).length) { document.querySelector('.err input,.err select')?.focus(); toast('Please fix the highlighted fields'); return; }
+  if (Object.keys(er).length) { document.querySelector('.err input,.err select')?.focus(); toast(er.recording && Object.keys(er).length === 1 ? er.recording : 'Please fix the highlighted fields'); return; }
   const d = dupOf(o);
   if (d && warned !== digits(o.phone)) { warned = digits(o.phone); toast(`You already submitted ${d.lead_name} with this phone. Press submit again to send anyway.`); return; }
   busy = true; $('#go').disabled = true; $('#go').textContent = 'Submitting…';
   const wasEdit = !!editing;
-  const { error } = wasEdit
-    ? await sb.from('appointments').update(o).eq('id', editing)
-    : await sb.from('appointments').insert(o);
+  if (REC.state === 'ready') Object.assign(o, { recording_path: REC.path, recording_link: REC.link || null, recording_seconds: REC.seconds ?? null, transcript: REC.transcript, transcript_chunks: REC.chunks });
+  else if (REC.state === 'none') Object.assign(o, { recording_path: null, recording_link: null, recording_seconds: null, transcript: '', transcript_chunks: null });
+  // 'kept': leave the saved recording and transcript as they are
+  const { data: saved, error } = wasEdit
+    ? await sb.from('appointments').update(o).eq('id', editing).select('id, transcript').single()
+    : await sb.from('appointments').insert(o).select('id, transcript').single();
   busy = false; $('#go').disabled = false;
   if (error) { $('#go').textContent = wasEdit ? 'Resubmit for review' : 'Submit appointment'; toast(dbErr(error, 'Could not save. Try again.')); return; }
   resetForm(); warned = null;
-  toast(wasEdit ? 'Resubmitted for review' : 'Appointment submitted');
-  if (wasEdit) location.hash = 'mine';
-  loadData();
+  const aiOn = qaCfg.qa_enabled !== false && saved?.transcript;
+  toast((wasEdit ? 'Resubmitted' : 'Appointment submitted') + (aiOn ? ' — the AI is checking the call' : ' for review'));
+  location.hash = 'mine';
+  await loadData();
+  if (saved?.transcript) runQa(saved.id, o.lead_name);
 });
 
 /* ---------------- shared rendering ---------------- */
@@ -264,9 +428,73 @@ const chips = (el, cur, c) => { el.innerHTML = [['all', 'All', c.total], ['pendi
 const bar = c => c.total ? `<i style="width:${c.approved / c.total * 100}%;background:var(--ok)"></i><i style="width:${c.pending / c.total * 100}%;background:var(--wait)"></i><i style="width:${c.rejected / c.total * 100}%;background:var(--bad)"></i>` : '';
 const comment = a => {
   if (!a.admin_comment) return '';
-  const label = a.status === 'pending' ? 'Previous admin comment' : 'Admin comment' + (a.reviewed_at ? ' · ' + ago(a.reviewed_at) : '');
+  const who = a.decided_by === 'ai' ? 'AI reviewer' : 'Admin comment';
+  const label = a.status === 'pending' ? 'Previous comment' : who + (a.reviewed_at ? ' · ' + ago(a.reviewed_at) : '');
   return `<p class="cm ${a.status === 'approved' ? 'okc' : ''}"><small>${esc(label)}</small>${esc(a.admin_comment)}</p>`;
 };
+const STALE = 5 * 60 * 1000;
+const qaRunning = a => a.qa_status === 'running' && Date.now() - Date.parse(a.qa_at || 0) < STALE;
+// one line saying where the AI check stands
+function aiLine(a) {
+  if (a.qa_status === 'none' || !a.qa_status) return a.recording_path || a.transcript ? '' : '<div class="ai muted">No call recording</div>';
+  if (qaRunning(a)) return '<div class="ai run"><span class="dot"></span>AI is checking the call…</div>';
+  if (a.qa_status === 'waiting' || a.qa_status === 'running') return '<div class="ai run"><span class="dot"></span>Waiting for the AI check</div>';
+  if (a.qa_status === 'skipped') return `<div class="ai muted">AI check skipped${a.qa_error ? ' — ' + esc(a.qa_error) : ''}. An admin reviews it.</div>`;
+  if (a.qa_status === 'error') return `<div class="ai badc">AI check didn’t finish: ${esc(a.qa_error || 'unknown error')}${admin ? '' : ' An admin will review it.'}</div>`;
+  const pass = a.qa_verdict === 'pass';
+  const over = a.decided_by === 'admin' && ((pass && a.status === 'rejected') || (!pass && a.status === 'approved'));
+  return `<div class="ai ${pass ? 'okc' : 'badc'}"><b>AI: ${pass ? 'Pass' : 'Fail'}</b>${a.qa_score != null ? ` · score ${esc(a.qa_score)}/100` : ''}${a.qa_rev && a.qa_rev !== a.rev ? ' · earlier version' : ''}${over ? ' · <span class="tag">Admin overrode the AI</span>' : ''}</div>`;
+}
+const MET = { yes: ['✓', 'ok'], no: ['✗', 'bad'], unclear: ['?', 'wait'] };
+function aiReport(a) {
+  const r = a.qa_report; if (!r) return '';
+  const rules = (r.rules || []).map(x => `<li class="${(MET[x.met] || MET.unclear)[1]}"><span class="mk" aria-label="${esc(x.met)}">${(MET[x.met] || MET.unclear)[0]}</span><div><b>${esc(x.rule)}</b>${x.evidence ? `<q>${esc(x.evidence)}</q>` : ''}</div></li>`).join('');
+  const det = (r.details || []).map(x => `<tr class="${(MET[x.matches] || MET.unclear)[1]}"><td>${esc(x.field)}</td><td>${esc(x.form_value)}</td><td>${esc(x.call_value)}</td><td>${(MET[x.matches] || MET.unclear)[0]}</td></tr>`).join('');
+  const flags = (r.red_flags || []).filter(Boolean);
+  return `<details class="rep" data-k="${esc(a.id)}:r"${openKeys.has(a.id + ':r') ? ' open' : ''}><summary>AI report</summary>
+    <p>${esc(r.summary || '')}</p>
+    ${rules ? `<h4>Rules</h4><ul class="rules">${rules}</ul>` : ''}
+    ${det ? `<h4>Form vs. call</h4><div class="scroll"><table class="cmp"><thead><tr><th>Field</th><th>Form</th><th>Call</th><th></th></tr></thead><tbody>${det}</tbody></table></div>` : ''}
+    ${flags.length ? `<h4>Look at</h4><ul class="flags">${flags.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+    <p class="small muted">Transcript quality: ${esc(r.transcript_quality || '—')}${r.checked_at ? ' · checked ' + esc(ago(r.checked_at)) : ''}</p>
+  </details>`;
+}
+const mmss = t => t == null ? '' : Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+function callBlock(a) {
+  const hasT = a.transcript && a.transcript.trim();
+  if (!a.recording_path && !hasT) return '';
+  const tx = Array.isArray(a.transcript_chunks) && a.transcript_chunks.length
+    ? a.transcript_chunks.map(c => `<p><time>${esc(mmss(c.start))}</time>${esc(c.text)}</p>`).join('')
+    : `<p>${esc(a.transcript || '')}</p>`;
+  const play = !a.recording_path ? ''
+    : `<span class="aslot" data-rp="${esc(a.recording_path)}">${playUrls.get(a.recording_path)?.exp > Date.now() ? `<audio controls preload="none" src="${esc(playUrls.get(a.recording_path).url)}"></audio>`
+    : `<button class="btn sm" type="button" data-play="${esc(a.id)}">▶ Play call${a.recording_seconds ? ' · ' + esc(mmss(a.recording_seconds)) : ''}</button>`}</span>`;
+  return `<div class="call">${play}
+    ${hasT ? `<details class="rep" data-k="${esc(a.id)}:t"${openKeys.has(a.id + ':t') ? ' open' : ''}><summary>Transcript</summary><div class="tx">${tx}</div><p class="small muted">Made automatically, so names and numbers may be misheard.</p></details>` : ''}</div>`;
+}
+// keep open reports and playing calls as they are when the list refreshes
+const openKeys = new Set(), playUrls = new Map();
+document.addEventListener('toggle', e => { const d = e.target; if (d.matches && d.matches('details[data-k]')) d.open ? openKeys.add(d.dataset.k) : openKeys.delete(d.dataset.k); }, true);
+// Re-render a list but move the existing <audio> players into the new cards, so a call that is
+// playing keeps playing (moving a media element within the same task doesn't pause it).
+function keepAudio(el, html) {
+  const live = new Map([...el.querySelectorAll('.aslot audio')].map(x => [x.closest('.aslot').dataset.rp, x]));
+  el.innerHTML = html;
+  if (live.size) el.querySelectorAll('.aslot').forEach(slot => { const x = live.get(slot.dataset.rp); if (x) slot.replaceChildren(x); });
+}
+const outcomePill = a => a.outcome ? `<span class="pill out ${esc(a.outcome)}">${esc(OUT[a.outcome] || a.outcome)}</span>` : '';
+// play a recording: signed link from the private bucket, made when asked
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-play]'); if (!b) return;
+  const a = appts.find(x => x.id === b.dataset.play); if (!a?.recording_path) return;
+  b.disabled = true;
+  const { data, error } = await sb.storage.from('recordings').createSignedUrl(a.recording_path, 3600);
+  b.disabled = false;
+  if (error || !data?.signedUrl) { toast('Couldn’t open the recording.'); return; }
+  playUrls.set(a.recording_path, { url: data.signedUrl, exp: Date.now() + 50 * 60 * 1000 });
+  const au = document.createElement('audio'); au.controls = true; au.src = data.signedUrl; au.preload = 'auto';
+  b.replaceWith(au); au.play().catch(() => {});
+});
 const details = a => `<dl><div><dt>Phone</dt><dd>${esc(a.phone)}</dd></div><div><dt>Email</dt><dd>${esc(a.email)}</dd></div><div><dt>Address</dt><dd>${esc(a.address)}</dd></div><div><dt>State · Zip</dt><dd>${esc(a.state)} · ${esc(a.zip)}</dd></div></dl>`;
 const resub = a => a.resubmitted && a.status === 'pending' ? '<span class="tag">Resubmitted</span>' : '';
 const whenLine = a => `<strong>${esc(dfmt(a.appt_date))} · ${esc(t12(a.appt_time))}</strong> · ${esc(a.appt_type)} · ${esc(a.campaign)} campaign`;
@@ -278,20 +506,77 @@ function renderMine() {
   const b = $('#b-mine'); b.hidden = !c.rejected; b.textContent = c.rejected;
   chips($('#mchips'), mFilter, c);
   const show = rows.filter(r => mFilter === 'all' || r.status === mFilter);
-  $('#mlist').innerHTML = show.length ? show.map(a => `<article class="card">
-    <div class="hd"><b>${esc(a.lead_name)}</b>${resub(a)}<span class="pill ${a.status}">${LBL[a.status]}</span></div>
+  keepAudio($('#mlist'), show.length ? show.map(a => `<article class="card">
+    <div class="hd"><b>${esc(a.lead_name)}</b>${resub(a)}${outcomePill(a)}<span class="pill ${a.status}">${LBL[a.status]}</span></div>
     <div class="when">${whenLine(a)}</div>
-    ${details(a)}${comment(a)}
-    ${a.status !== 'approved' ? `<div class="act"><button class="btn sm" data-edit="${esc(a.id)}">${a.status === 'rejected' ? 'Fix and resubmit' : 'Edit'}</button></div>` : ''}
-  </article>`).join('') : `<div class="empty">${appts.length ? 'Nothing here with this filter.' : 'No submissions yet. Your appointments show up here once you submit them.'}</div>`;
+    ${details(a)}${aiLine(a)}${comment(a)}${callBlock(a)}${aiReport(a)}
+    ${a.status !== 'approved' && !qaRunning(a) ? `<div class="act"><button class="btn sm" data-edit="${esc(a.id)}">${a.status === 'rejected' ? 'Fix and resubmit' : 'Edit'}</button></div>` : ''}
+  </article>`).join('') : `<div class="empty">${appts.length ? 'Nothing here with this filter.' : 'No submissions yet. Your appointments show up here once you submit them.'}</div>`);
 }
 $('#mchips').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) { mFilter = b.dataset.k; renderMine(); } });
 $('#mlist').addEventListener('click', e => {
   const b = e.target.closest('[data-edit]'); if (!b) return;
   const a = appts.find(x => x.id === b.dataset.edit); if (!a) return;
   editing = a.id; fill(a); $('#editbar').hidden = false;
+  REC = a.recording_path || a.transcript ? { state: 'kept', job: REC.job + 1, transcript: a.transcript } : { state: 'none', job: REC.job + 1 };
+  recUi(REC.state === 'kept' ? 'Keeping the recording you already added. Remove it to add a different one.' : '', null, 'ok');
   $('#edittxt').textContent = `Editing ${a.lead_name} — saving sends it back for review`;
   $('#go').textContent = 'Resubmit for review'; location.hash = 'new'; route(); scrollTo(0, 0);
+});
+
+/* ---------------- calendar ---------------- */
+let calMonth = (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); })(), calDay = today();
+function renderCalendar() {
+  if (!me) return;
+  const y = calMonth.getFullYear(), m = calMonth.getMonth();
+  $('#calTitle').textContent = calMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const by = {}; appts.forEach(a => (by[a.appt_date] ||= []).push(a));
+  let h = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => `<div class="dow" role="columnheader">${d}</div>`).join('');
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(y, m, 1 - new Date(y, m, 1).getDay() + i), k = ymd(d), rs = by[k] || [];
+    if (i === 35 && d.getMonth() !== m) break;
+    const c = count(rs);
+    h += `<button type="button" class="day${d.getMonth() !== m ? ' other' : ''}${k === today() ? ' today' : ''}" data-day="${k}" aria-pressed="${k === calDay}" aria-label="${esc(d.toDateString())}: ${rs.length} appointment${rs.length === 1 ? '' : 's'}"><span class="dn">${d.getDate()}</span>${rs.length ? `<span class="dots">${c.approved ? `<i class="ok">${c.approved}</i>` : ''}${c.pending ? `<i class="wait">${c.pending}</i>` : ''}${c.rejected ? `<i class="bad">${c.rejected}</i>` : ''}</span>` : ''}</button>`;
+  }
+  $('#cal').innerHTML = h;
+  renderDay();
+}
+function renderDay() {
+  const box = $('#dayList');
+  const rs = appts.filter(a => a.appt_date === calDay).sort((x, y) => String(x.appt_time).localeCompare(y.appt_time));
+  $('#dayTitle').textContent = dfmt(calDay) + (rs.length ? ` · ${rs.length} appointment${rs.length === 1 ? '' : 's'}` : '');
+  box.innerHTML = rs.length ? rs.map(a => `<article class="card" data-i="${esc(a.id)}">
+    <div class="hd"><b>${esc(t12(a.appt_time))} · ${esc(a.lead_name)}</b>${outcomePill(a)}<span class="pill ${a.status}">${LBL[a.status]}</span></div>
+    <div class="when">${esc(a.appt_type)} · ${esc(a.campaign)} campaign${admin ? ' · by ' + esc(nm(a.agent_id)) : ''}</div>
+    ${details(a)}${aiLine(a)}
+    ${admin && a.status === 'approved' ? `<div class="outc" role="group" aria-label="Outcome"><span>Outcome:</span>${Object.entries(OUT).map(([k, l]) => `<button class="chip" type="button" data-out="${k}" aria-pressed="${a.outcome === k}">${l}</button>`).join('')}</div>` : ''}
+  </article>`).join('') : '<div class="empty">No appointments on this day.</div>';
+}
+$('#cal').addEventListener('click', e => { const b = e.target.closest('[data-day]'); if (!b) return; calDay = b.dataset.day; const [yy, mm] = calDay.split('-').map(Number); if (mm - 1 !== calMonth.getMonth()) calMonth = new Date(yy, mm - 1, 1); renderCalendar(); });
+$('#calPrev').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); renderCalendar(); });
+$('#calNext').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); renderCalendar(); });
+$('#calToday').addEventListener('click', () => { const d = new Date(); calMonth = new Date(d.getFullYear(), d.getMonth(), 1); calDay = today(); renderCalendar(); });
+
+/* ---------------- admin: settings ---------------- */
+function renderSettings() {
+  $('#aiState').textContent = !aiReady ? 'Not set up' : qaCfg.qa_enabled !== false ? 'On' : 'Off';
+  $('#aiHelp').textContent = aiReady
+    ? 'Each call is transcribed in the agent’s browser, then Claude (Anthropic’s AI) compares the call with the submission and these rules. It decides straight away; you can override any decision on the Review page.'
+    : 'The AI can’t run yet: add ANTHROPIC_API_KEY in Vercel (Settings → Environment Variables), then redeploy. Until then, submissions wait for an admin.';
+  if (document.activeElement?.closest?.('#setF')) return;
+  $('#sQa').checked = qaCfg.qa_enabled !== false; $('#sRec').checked = qaCfg.require_recording !== false;
+  $('#sRules').value = qaCfg.qa_criteria || '';
+}
+$('#setF').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = $('#setMsg'); msg.className = 'msg'; msg.textContent = '';
+  const body = { qa_enabled: $('#sQa').checked, require_recording: $('#sRec').checked, qa_criteria: $('#sRules').value.trim(), updated_at: new Date().toISOString() };
+  if (body.qa_enabled && body.qa_criteria.length < 10) { msg.textContent = 'Write at least one rule for the AI to check.'; $('#sRules').focus(); return; }
+  const b = $('#setBtn'); b.disabled = true;
+  const { data, error } = await sb.from('settings').update(body).eq('id', 1).select().single();
+  b.disabled = false;
+  if (error) { msg.textContent = dbErr(error, 'Couldn’t save the settings.'); return; }
+  qaCfg = data; document.activeElement?.blur(); renderSettings(); renderRecLead(); toast('Settings saved');
 });
 
 /* ---------------- account ---------------- */
@@ -339,13 +624,14 @@ function renderReview() {
     && (!q || [a.lead_name, a.email, a.address, a.zip, a.state, nm(a.agent_id)].join(' ').toLowerCase().includes(q) || (qd.length > 2 && digits(a.phone).includes(qd))));
   show.sort($('#fs').value === 'new' ? (x, y) => Date.parse(y.updated_at) - Date.parse(x.updated_at) : (x, y) => String(x.appt_date + x.appt_time).localeCompare(y.appt_date + y.appt_time));
   renderReview.last = show;
-  $('#rlist').innerHTML = show.length ? show.map(a => `<article class="card" data-i="${esc(a.id)}">
-    <div class="hd"><b>${esc(a.lead_name)}</b>${phones[digits(a.phone)] > 1 ? '<span class="tag">Possible duplicate</span>' : ''}${resub(a)}<span class="pill ${a.status}">${LBL[a.status]}</span></div>
+  keepAudio($('#rlist'), show.length ? show.map(a => `<article class="card" data-i="${esc(a.id)}">
+    <div class="hd"><b>${esc(a.lead_name)}</b>${phones[digits(a.phone)] > 1 ? '<span class="tag">Possible duplicate</span>' : ''}${resub(a)}${outcomePill(a)}<span class="pill ${a.status}">${LBL[a.status]}${a.status !== 'pending' && a.decided_by ? (a.decided_by === 'ai' ? ' · AI' : ' · admin') : ''}</span></div>
     <div class="when">${whenLine(a)} · by ${esc(nm(a.agent_id))}, ${esc(ago(a.updated_at))}</div>
-    ${details(a)}${comment(a)}
-    <div class="act">${a.status !== 'approved' ? '<button class="btn sm ok" data-do="approve">Approve</button>' : ''}${a.status !== 'rejected' ? '<button class="btn sm bad" data-do="reject">Disapprove…</button>' : ''}${a.status !== 'pending' ? '<button class="btn sm" data-do="reset">Move back to pending</button>' : ''}<button class="btn sm" data-do="del">Delete</button></div>
+    ${details(a)}${aiLine(a)}${comment(a)}${callBlock(a)}${aiReport(a)}
+    ${a.status === 'approved' ? `<div class="outc" role="group" aria-label="Outcome"><span>Outcome:</span>${Object.entries(OUT).map(([k, l]) => `<button class="chip" type="button" data-out="${k}" aria-pressed="${a.outcome === k}">${l}</button>`).join('')}</div>` : ''}
+    <div class="act">${a.status !== 'approved' ? '<button class="btn sm ok" data-do="approve">Approve</button>' : ''}${a.status !== 'rejected' ? '<button class="btn sm bad" data-do="reject">Disapprove…</button>' : ''}${a.status !== 'pending' ? '<button class="btn sm" data-do="reset">Move back to pending</button>' : ''}${a.transcript && !qaRunning(a) ? '<button class="btn sm" data-do="rerun">Run AI check again</button>' : ''}<button class="btn sm" data-do="del">Delete</button></div>
     <div class="rj" hidden><label for="r-${esc(a.id)}">Reason for disapproval (the agent sees this) <i>*</i></label><textarea id="r-${esc(a.id)}" placeholder="e.g. Lead says they never agreed to a meeting"></textarea><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm bad" data-do="confirm">Disapprove</button><button class="btn sm" data-do="cancel">Cancel</button></div></div>
-  </article>`).join('') : `<div class="empty">${appts.length ? 'No submissions match these filters.' : 'No submissions yet.'}</div>`;
+  </article>`).join('') : `<div class="empty">${appts.length ? 'No submissions match these filters.' : 'No submissions yet.'}</div>`);
 }
 async function decide(id, status, admin_comment = '') {
   const { error } = await sb.from('appointments').update({ status, admin_comment }).eq('id', id);
@@ -353,8 +639,24 @@ async function decide(id, status, admin_comment = '') {
   toast(status === 'approved' ? 'Approved' : status === 'rejected' ? 'Disapproved — the agent will see your reason' : 'Moved back to pending');
   loadData();
 }
+async function setOutcome(id, outcome) {
+  const a = appts.find(x => x.id === id);
+  const { error } = await sb.from('appointments').update({ outcome: a?.outcome === outcome ? null : outcome }).eq('id', id);
+  if (error) { toast(dbErr(error, 'Could not save the outcome.')); return; }
+  toast(a?.outcome === outcome ? 'Outcome cleared' : 'Outcome saved: ' + OUT[outcome]); loadData();
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-out]'); if (b) setOutcome(b.closest('[data-i]').dataset.i, b.dataset.out); });
+async function rerunQa(id, b) {
+  b.disabled = true; b.textContent = 'AI is checking…';
+  try {
+    const r = await api('/api/qa', 'POST', { id, force: true });
+    toast(r.skipped ? r.message : `AI: ${r.verdict === 'pass' ? 'pass — approved' : 'fail — disapproved'} (score ${r.score})`);
+  } catch (err) { toast('AI check: ' + err.message); }
+  loadData();
+}
 $('#rlist').addEventListener('click', async e => {
   const b = e.target.closest('[data-do]'); if (!b) return;
+  if (b.dataset.do === 'rerun') return rerunQa(b.closest('.card').dataset.i, b);
   const card = b.closest('.card'), id = card.dataset.i, rj = card.querySelector('.rj'), d = b.dataset.do;
   if (d === 'approve') decide(id, 'approved');
   else if (d === 'reset') decide(id, 'pending');
@@ -376,9 +678,9 @@ $('#rchips').addEventListener('click', e => { const b = e.target.closest('[data-
 ['q', 'fa', 'fc', 'fs'].forEach(k => $('#' + k).addEventListener('input', () => renderReview()));
 $('#csv').addEventListener('click', async () => {
   const rows = renderReview.last || [];
-  const cols = ['Agent', 'Status', 'Lead name', 'Phone', 'Email', 'State', 'Zip', 'Address', 'Date', 'Time', 'Campaign', 'Type', 'Admin comment', 'Submitted'];
+  const cols = ['Agent', 'Status', 'Decided by', 'AI verdict', 'AI score', 'Outcome', 'Lead name', 'Phone', 'Email', 'State', 'Zip', 'Address', 'Date', 'Time', 'Campaign', 'Type', 'Comment', 'Submitted'];
   const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const txt = [cols.map(q).join(',')].concat(rows.map(a => [nm(a.agent_id), LBL[a.status], a.lead_name, a.phone, a.email, a.state, a.zip, a.address, a.appt_date, t12(a.appt_time), a.campaign, a.appt_type, a.admin_comment, a.created_at].map(q).join(','))).join('\n');
+  const txt = [cols.map(q).join(',')].concat(rows.map(a => [nm(a.agent_id), LBL[a.status], a.decided_by === 'ai' ? 'AI' : a.decided_by === 'admin' ? 'Admin' : '', a.qa_verdict || '', a.qa_score ?? '', OUT[a.outcome] || '', a.lead_name, a.phone, a.email, a.state, a.zip, a.address, a.appt_date, t12(a.appt_time), a.campaign, a.appt_type, a.admin_comment, a.created_at].map(q).join(','))).join('\n');
   try { await navigator.clipboard.writeText(txt); toast(`Copied ${rows.length} rows — paste into Sheets or Excel`); } catch { toast('Copy was blocked by the browser'); }
 });
 
@@ -397,8 +699,13 @@ async function loadUsers() {
 function renderTeam() {
   const waiting = new Set(users.filter(u => u.pending).map(u => u.id));
   const ids = [...new Set([...[...people.values()].filter(p => p.role === 'agent' && !waiting.has(p.id)).map(p => p.id), ...appts.map(a => a.agent_id)])];
-  const per = ids.map(id => { const rs = appts.filter(a => a.agent_id === id); return { id, last: rs.reduce((m, a) => Math.max(m, Date.parse(a.created_at)), 0), ...count(rs) }; }).sort((x, y) => y.total - x.total);
-  $('#agents').innerHTML = per.length ? per.map(x => `<div class="ag"><div><b>${esc(nm(x.id))}</b><small>${esc(people.get(x.id)?.phone || '')}${x.last ? (people.get(x.id)?.phone ? ' · ' : '') + 'last ' + esc(ago(x.last)) : ''}</small></div><div class="bar">${bar(x)}</div><small>${x.total} submitted · ${x.total ? Math.round(x.approved / x.total * 100) : 0}% approved</small></div>`).join('')
+  const per = ids.map(id => {
+    const rs = appts.filter(a => a.agent_id === id);
+    const showed = rs.filter(a => a.outcome === 'showed' || a.outcome === 'sold').length, noshow = rs.filter(a => a.outcome === 'no_show').length;
+    const sold = rs.filter(a => a.outcome === 'sold').length, ai = rs.filter(a => a.qa_verdict), aiPass = ai.filter(a => a.qa_verdict === 'pass').length;
+    return { id, last: rs.reduce((m, a) => Math.max(m, Date.parse(a.created_at)), 0), showed, noshow, sold, aiN: ai.length, aiPass, ...count(rs) };
+  }).sort((x, y) => y.total - x.total);
+  $('#agents').innerHTML = per.length ? per.map(x => `<div class="ag"><div><b>${esc(nm(x.id))}</b><small>${esc(people.get(x.id)?.phone || '')}${x.last ? (people.get(x.id)?.phone ? ' · ' : '') + 'last ' + esc(ago(x.last)) : ''}</small></div><div class="bar">${bar(x)}</div><small>${x.total} submitted · ${x.total ? Math.round(x.approved / x.total * 100) : 0}% approved${x.aiN ? ` · AI pass ${Math.round(x.aiPass / x.aiN * 100)}%` : ''}${x.showed + x.noshow ? ` · show rate ${Math.round(x.showed / (x.showed + x.noshow) * 100)}%` : ''}${x.sold ? ` · ${x.sold} sold` : ''}</small></div>`).join('')
     : '<div class="empty">No agents yet. Add one below.</div>';
 }
 function renderUsers() {
@@ -544,6 +851,7 @@ async function boot() {
   }
   if (!window.supabase?.createClient) return stopWith('A required file didn’t load.', ['Reload the page. If this keeps happening, redeploy the latest version in Vercel.']);
   try {
+    aiReady = !!cfg.j.aiReady;
     sb = window.supabase.createClient(cfg.j.url, cfg.j.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
   } catch (e) {
     return stopWith('The portal couldn’t start its database connection.', [String(e?.message || e), REDEPLOY]);

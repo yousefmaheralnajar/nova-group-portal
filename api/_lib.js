@@ -109,6 +109,18 @@ export function safeEqual(a, b) {
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Resolve the caller from their access token and require an active admin. */
+// Any signed-in, active (approved) account. Returns { id, role } or sends 401/403 and returns null.
+export async function requireUser(req, res, sb) {
+  const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!token) { send(res, 401, { error: 'Please sign in again.' }); return null; }
+  const { data, error } = await sb.auth.getUser(token);
+  if (error || !data?.user) { send(res, 401, { error: explain(error) || 'Please sign in again.' }); return null; }
+  const { data: me, error: pe } = await sb.from('profiles').select('id, role, active').eq('id', data.user.id).single();
+  if (pe && explain(pe)) { send(res, 500, { error: explain(pe) }); return null; }
+  if (!me || !me.active) { send(res, 403, { error: 'Your account isn’t active.' }); return null; }
+  return me;
+}
+
 export async function requireAdmin(req, res, sb) {
   const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) { send(res, 401, { error: 'Please sign in again.' }); return null; }

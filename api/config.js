@@ -6,5 +6,6 @@ import { settings, send } from './_lib.js';
 export default function handler(req, res) {
   const s = settings();
   if (s.publicProblems.length) return send(res, 500, { error: 'config', problems: s.publicProblems });
-  return send(res, 200, { url: s.url, anonKey: s.anonKey });
+  // aiReady only says whether a key is set (never the key), so admins see if the AI check can run.
+  return send(res, 200, { url: s.url, anonKey: s.anonKey, aiReady: !!String(process.env.ANTHROPIC_API_KEY || '').trim() });
 }
