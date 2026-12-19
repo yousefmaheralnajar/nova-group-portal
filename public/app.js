@@ -33,6 +33,7 @@ const note = t => { const n = $('#note'); n.hidden = !t; n.textContent = t || ''
 const dbErr = (e, fallback) => {
   const m = String(e?.message || '');
   if (/reason is required|Approved appointments|Only admins|Recording must be|Only approved/.test(m)) return m;
+  if (/schema cache|does not exist|PGRST20[45]/i.test(m + ' ' + (e?.code || ''))) return 'The database needs its latest update. An admin must run the newest supabase/schema.sql in Supabase (SQL Editor).';
   if (/row-level security|permission denied/i.test(m)) return 'Your account isn’t allowed to do that. Ask an admin.';
   if (/JWT|session/i.test(m)) return 'Your session expired. Please sign in again.';
   return fallback;
@@ -179,9 +180,11 @@ const queueReload = () => { clearTimeout(reloadT); reloadT = setTimeout(loadData
 document.addEventListener('visibilitychange', () => { if (!document.hidden && me) queueReload(); });
 setInterval(() => { if (me && !document.hidden) { loadData(); if (admin) loadUsers(); } }, 60000);
 
+let needsUpdate = false;
 async function loadSettings() {
-  const { data } = await sb.from('settings').select('*').eq('id', 1).maybeSingle();
+  const { data, error } = await sb.from('settings').select('*').eq('id', 1).maybeSingle();
   if (data) qaCfg = data;
+  needsUpdate = !!error && /schema cache|does not exist|PGRST20[45]/i.test(String(error.message) + ' ' + (error.code || ''));
   renderRecLead();
   if (admin) renderSettings();
 }
@@ -192,7 +195,9 @@ async function loadData() {
   if (!admin) q = q.eq('agent_id', me.id);
   const { data, error } = await q.order('appt_date', { ascending: false }).limit(5000);
   if (error) { note('Couldn’t load appointments. Check your connection and reload.'); return; }
-  note('');
+  note(needsUpdate ? (admin
+    ? 'Database update needed: in Supabase open SQL Editor, paste all of the newest supabase/schema.sql (from GitHub) and press Run. Until then, recordings and the AI check can’t work.'
+    : 'The portal is being updated. If submitting fails, tell your admin.') : '');
   appts = data || [];
   if (admin) {
     const { data: ps } = await sb.from('profiles').select('id, email, full_name, phone, role, active');
