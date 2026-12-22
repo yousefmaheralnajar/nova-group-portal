@@ -31,7 +31,6 @@ agent's numbers, and manage who can sign in.
    | `SUPABASE_ANON_KEY` | the anon / publishable key |
    | `SUPABASE_SERVICE_ROLE_KEY` | the service_role / secret key |
    | `SETUP_TOKEN` | any long random text you make up, e.g. `nova-7Kp2-xQ9m-41aa` |
-   | `ANTHROPIC_API_KEY` | your Claude API key, for the AI quality check (see below). Optional: without it, every submission waits for an admin |
 
 4. Press **Deploy**. You get an address like `https://nova-group-portal.vercel.app`.
 
@@ -53,35 +52,6 @@ in, or **Decline** (press twice to confirm) to remove the request.
 temporary password, then **Copy details** and send them to the person. They can change their
 password under **My account**.
 
-## AI quality check
-When an agent submits an appointment they add the call recording (upload the file, or paste a direct
-link from the dialer). The recording is turned into text **in the agent's own browser** with Whisper,
-a free open-source speech model, so there is no transcription bill. The first time, each computer downloads the model
-(about 80 MB, from Hugging Face) and keeps it. A 5-minute call takes roughly 1–3 minutes on a normal PC.
-
-Claude (Anthropic's AI) then reads the transcript next to the form and checks it against the rules in
-**Settings**. It **approves or disapproves the appointment straight away** and writes a report: each rule
-with a quote from the call, the form compared with the call, and anything to look at. Agents see the
-decision and the reason; admins see everything, can play the call, override any decision, or run the
-check again.
-
-Set it up:
-1. Get an API key at [platform.claude.com](https://platform.claude.com) → **API keys**, and add some credit.
-   Each check costs about $0.03–0.08 for a typical call.
-2. In Vercel → **Settings → Environment Variables**, add `ANTHROPIC_API_KEY` with that key, then redeploy.
-3. In the portal, open **Settings** and edit the rules to match your business (especially what "qualified" means).
-
-Recordings are stored in a private Supabase Storage bucket (`recordings`), up to 50 MB each; agents can
-only add and play their own, admins can play all of them. The free Supabase plan includes 1 GB of storage.
-
-Because the transcript is made on the agent's computer, a determined agent could tamper with it. The
-recording itself is stored, so admins can always play the call to confirm.
-
-## Calendar and outcomes
-**Calendar** shows appointments by day, for agents (their own) and admins (everyone). For approved
-appointments, admins mark the **outcome**: Showed, No-show, Sold or Cancelled. Team shows each
-agent's AI pass rate, show rate and sales.
-
 ## Who can do what
 Enforced by the database itself (`supabase/schema.sql`), not just the screens:
 
@@ -90,9 +60,7 @@ Enforced by the database itself (`supabase/schema.sql`), not just the screens:
 | Submit appointments | ✓ (as themselves only) | |
 | See appointments | only their own | all |
 | Edit an appointment | their own, until approved; editing sends it back to pending | |
-| Approve / disapprove | | ✓ (overrides the AI; disapproving needs a reason) |
-| Play call recordings | their own | all |
-| Mark outcomes, change AI settings | | ✓ |
+| Approve / disapprove | | ✓ (disapproving needs a reason) |
 | Delete appointments | | ✓ |
 | Approve sign-ups, create accounts, change roles, deactivate, reset passwords | | ✓ |
 
@@ -109,10 +77,6 @@ api/config.js    gives the browser the public Supabase URL + anon key
 api/users.js     admin-only account management (uses the service key)
 api/signup.js    agent sign-up requests (start pending, inactive)
 api/setup.js     one-time first-admin creation (needs SETUP_TOKEN)
-api/qa.js        AI quality check of a submission (Claude; needs ANTHROPIC_API_KEY)
-api/fetch-recording.js  saves a recording from a pasted link into private storage
-public/transcribe-worker.js  in-browser transcription (Whisper via transformers.js)
-public/vendor/   supabase-js, transformers.js and its WebAssembly runtime (served from this site)
 supabase/schema.sql   tables, security rules and triggers (safe to re-run)
 ```
 
